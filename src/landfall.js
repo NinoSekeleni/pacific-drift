@@ -1,5 +1,5 @@
 // The chart revealed at landfall: your track from Point Nemo, drawn over the real coastlines.
-export function drawVoyageChart(canvas, land, voyage) {
+export function drawVoyageChart(canvas, land, voyage, { from = null } = {}) {
   const ctx = canvas.getContext('2d');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const W = canvas.clientWidth, H = canvas.clientHeight;
@@ -9,6 +9,7 @@ export function drawVoyageChart(canvas, land, voyage) {
 
   const pts = voyage.track.map(([, lat, lng]) => [lng, lat]);
   if (voyage.landfall) pts.push([voyage.landfall.lng, voyage.landfall.lat]);
+  else pts.push([voyage.lng, voyage.lat]);
   // Unwrap longitudes so a track across the antimeridian stays continuous
   for (let i = 1; i < pts.length; i++) {
     while (pts[i][0] - pts[i - 1][0] > 180) pts[i][0] -= 360;
@@ -100,6 +101,16 @@ export function drawVoyageChart(canvas, land, voyage) {
   ctx.fillStyle = ink;
   ctx.beginPath(); ctx.arc(sx0, sy0, 4, 0, Math.PI * 2); ctx.fill();
   ctx.fillText('Point Nemo', sx0 + 8, sy0 + 4);
+  // The part sailed while the player was away, drawn heavier
+  if (from) {
+    const first = voyage.track.findIndex(([t]) => t >= from);
+    if (first >= 0) { ctx.lineWidth = 3.4; ctx.beginPath(); pts.slice(Math.max(0, first - 1)).forEach(([x, y], i) => { const [px, py] = P(x, y); if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); }); ctx.stroke(); }
+  }
+  // Earlier landings on this voyage
+  for (const L of voyage.landings || []) {
+    let lng = L.lng; while (lng - pts[0][0] > 180) lng -= 360; while (lng - pts[0][0] < -180) lng += 360;
+    const [lx, ly] = P(lng, L.lat); ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(lx, ly, 3, 0, Math.PI * 2); ctx.fill(); ctx.fillText(L.name === 'an unnamed shore' ? 'Unnamed shore' : L.name, lx + 9, ly - 6);
+  }
   const last = pts[pts.length - 1];
   const [ex, ey] = P(last[0], last[1]);
   ctx.beginPath(); ctx.arc(ex, ey, 5, 0, Math.PI * 2); ctx.lineWidth = 2; ctx.stroke();

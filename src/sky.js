@@ -328,9 +328,11 @@ export function createSky(renderer, scene, isTouch) {
     texture.colorSpace=THREE.NoColorSpace;texture.wrapS=THREE.RepeatWrapping;
     uniforms.tLunarMap.value=texture;uniforms.uLunarMapReady.value=1;
   };
-  lunarLoader.load(import.meta.env.BASE_URL+'textures/marine/moon-lroc-2k.webp',applyLunar,undefined,()=>lunarLoader.load(import.meta.env.BASE_URL+'textures/marine/moon-lroc-2k.png',applyLunar,undefined,()=>console.warn('Lunar survey map unavailable; approved photograph retained')));
+  // One lunar surface is enough: the photograph is fetched only when the survey map cannot be.
+  // It is a large, lossless image of something rarely in view at first: let the boat load before it.
+  setTimeout(()=>lunarLoader.load(import.meta.env.BASE_URL+'textures/marine/moon-lroc-2k.webp',applyLunar,undefined,()=>lunarLoader.load(import.meta.env.BASE_URL+'textures/marine/moon-lroc-2k.png',applyLunar,undefined,loadMoonPhoto)),5000);
   // Keep the approved source untouched; use a smaller bitmap only in GPU memory.
-  fetch(import.meta.env.BASE_URL+'data/visual-assets.json').then(r=>r.ok?r.json():null).then(async manifest=>{
+  function loadMoonPhoto(){fetch(import.meta.env.BASE_URL+'data/visual-assets.json').then(r=>r.ok?r.json():null).then(async manifest=>{
     const asset=manifest?.assets?.find(a=>a.kind==='moon-surface'&&a.approved&&a.sourceUrl&&a.license&&a.file);
     if(!asset)return;
     const texture=await new THREE.TextureLoader().loadAsync(import.meta.env.BASE_URL+asset.file);
@@ -339,7 +341,7 @@ export function createSky(renderer, scene, isTouch) {
       try{const old=texture.image;texture.image=await createImageBitmap(old,{resizeWidth:768,resizeHeight:1024,resizeQuality:'high',imageOrientation:'flipY'});texture.flipY=false;}catch{}
     }
     texture.needsUpdate=true;uniforms.tMoonSurface.value.dispose();uniforms.tMoonSurface.value=texture;uniforms.uMoonPhotoReady.value=1;
-  }).catch(error=>console.warn('Lunar surface photo unavailable',error));
+  }).catch(error=>console.warn('Lunar surface photo unavailable',error));}
 
   const dome = new THREE.Mesh(
     new THREE.SphereGeometry(9000, 64, 32),

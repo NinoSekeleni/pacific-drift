@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import {EXCEPTIONAL_WAVE_GLSL,sampleWaveSet} from './exceptional-waves.js';
 import {WHALE_MARKS,WHALE_WATER_GLSL} from './whale-water.js';
 import { SKY_GLSL, LAYER_NEAR } from './sky.js';
+import { SURF_GLSL } from './shore-shape.js';
 
 const G = 9.81;
 const WIND_L = [1.9, 3.2, 5.2, 8.5, 14, 23, 37, 60, 95];
@@ -142,6 +143,7 @@ export function createOcean(renderer, scene, skyUniforms) {
     uFog: { value: new THREE.Vector3() },
     uVis: { value: 30000 },
     uBoatReflectionTexel:{value:new THREE.Vector2(1,1)},tBoatReflection:{value:null},uBoatReflectionMatrix:{value:new THREE.Matrix4()},uBoatReflection:{value:0},
+    uShore:{value:new THREE.Vector4(0,0,1,0)},tShore:{value:null},uSurf:{value:.7},uShoreSand:{value:new THREE.Vector3(.9,.8,.65)},
     uWind: { value: 5 },
     uWhitecap: { value: 0 },
     uStormChop:{value:0},uFoamActivity:{value:0},
@@ -163,7 +165,7 @@ export function createOcean(renderer, scene, skyUniforms) {
   const mat = new THREE.ShaderMaterial({
     uniforms,
     side: THREE.DoubleSide,
-    vertexShader: WAVE_GLSL + EXCEPTIONAL_WAVE_GLSL + /* glsl */`
+    vertexShader: WAVE_GLSL + EXCEPTIONAL_WAVE_GLSL + SURF_GLSL + /* glsl */`
       uniform float uWaveT;
       varying vec3 vWorld;
       varying vec2 vBase;
@@ -185,9 +187,12 @@ export function createOcean(renderer, scene, skyUniforms) {
           disp.xz += Q * A * w.xy * cos(ph);
           disp.y += A * sin(ph);
         }
+        // Over a shoaling bottom the ocean's waves flatten and break as surf instead
+        vec2 bottom=shoreAt(base);float calm=shoal(bottom.x);
+        disp*=calm;disp.y+=surfAt(base,bottom,uWaveT).x;
         // Judge the hull against where this point of the surface actually ends up after the waves
         // have carried it sideways, so swell can never slide water in under the hull
-        disp.y+=waveSet(base,uWaveT).x;
+        disp.y+=waveSet(base,uWaveT).x*calm;
         vec2 moved = base + disp.xz;
         vec3 hm = hullMask(moved);
         wp.xz = moved;
@@ -203,7 +208,7 @@ export function createOcean(renderer, scene, skyUniforms) {
         vMask = hm.x;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }`,
-    fragmentShader: SKY_GLSL + WAVE_GLSL + EXCEPTIONAL_WAVE_GLSL + /* glsl */`
+    fragmentShader: SKY_GLSL + WAVE_GLSL + EXCEPTIONAL_WAVE_GLSL + SURF_GLSL + /* glsl */`
       uniform sampler2D tDetail;
       uniform sampler2D tImportedNormal,tImportedRoughness,tFoamDetail;
       uniform float uTextureDetail,uFoamDetail,uOpticsDetail;
@@ -212,7 +217,7 @@ export function createOcean(renderer, scene, skyUniforms) {
       uniform vec2 uWaterRippleAxes[${RIPPLE_COUNT}];
       uniform float uWaterRippleKinds[${RIPPLE_COUNT}];
       uniform vec2 uWaterWindDir;
-      uniform vec3 uBody;
+      uniform vec3 uBody,uShoreSand;
       uniform vec3 uFog;
       uniform float uMarineClarity;uniform sampler2D tMarineLife;uniform float uMarineLife;uniform vec2 uMarineResolution;
       uniform float uVis,uBoatReflection;uniform vec2 uBoatReflectionTexel;uniform sampler2D tBoatReflection;uniform mat4 uBoatReflectionMatrix;
@@ -279,6 +284,16 @@ export function createOcean(renderer, scene, skyUniforms) {
           }
         }
         N.xz-=waveSet(vBase,uWaveT).yz;
+        vec2 bottom=shoreAt(vBase);
+        if(bottom.x<-.6)discard;
+        vec3 breaker=vec3(0.);float calm=1.;
+        if(bottom.x<20.){
+          calm=shoal(bottom.x);N.xz*=calm;crestFresh*=calm;crestHistory*=calm;
+          breaker=surfAt(vBase,bottom,uWaveT);
+          // slope of the breaking wave, along the line out to sea
+          vec2 e=vec2(3.,0.);vec2 out_=vec2(shoreAt(vBase+e.xy).y-bottom.y,shoreAt(vBase+e.yx).y-bottom.y)/3.;
+          N.xz-=out_*breaker.z;
+        }
         N.xz *= 1.0 - vMask;
 
         float t = uTime;
@@ -452,6 +467,21 @@ export function createOcean(renderer, scene, skyUniforms) {
         float sss = pow(facing, 3.0) * clamp(vH / max(uHsWind, 0.3) * 1.5 + 0.35, 0.0, 1.0) * lightAmt;
         body += vec3(0.04, 0.19, 0.18) * sss * 0.7 * (1.0 - smoothstep(100.0, 1500.0, dist));
 
+        // Shallow water: the bottom shows through, red light lost first, so sand turns pale then turquoise
+        if(bottom.x<16.){
+          float dep=max(bottom.x+vH,.02),path=dep*(1.+.7*(1.-NdV));
+          vec3 through=exp(-path*vec3(.40,.085,.070));
+          float weed=smoothstep(.50,.66,fbm(vBase*.045,4))*smoothstep(1.0,2.4,bottom.x);
+          vec2 cw=vBase+N.xz*2.4;float ca=1.-abs(noise(cw*2.1+vec2(t*.5,-t*.38))+noise(cw*3.3-vec2(t*.44,t*.31))-1.);
+          float caustic=pow(clamp(ca,0.,1.),7.)*exp(-dep*.35)*smoothstep(.15,.7,dep)*(1.-smoothstep(25.,90.,dist));
+          vec3 floorCol=mix(uShoreSand,vec3(.20,.24,.16),weed*.75)*(.9+.2*noise(vBase*.8));
+          vec3 floorLight=uZen*.46+uHor*.34+uSunCol*lightAmt*(.40+.42*caustic)+vec3(.55,.62,.78)*uMoonLight*.05;
+          vec3 scatter=vec3(.045,.34,.40)*(uZen*.45+uHor*.35+uSunCol*lightAmt*.34);
+          vec3 seen=floorCol*floorLight*through+scatter*(1.-exp(-path*.16));
+          body=mix(seen,body,smoothstep(5.,16.,bottom.x));
+          F*=mix(.35,1.,smoothstep(.0,.5,dep));
+          sunSpec*=smoothstep(.0,.35,dep);
+        }
         vec3 col = mix(body, refl, F) + sunSpec;
         if(uBoatReflection>.5&&dist<45.){
           vec4 projected=uBoatReflectionMatrix*vec4(vWorld,1.);vec2 uv=projected.xy/max(.001,projected.w);
@@ -504,6 +534,11 @@ export function createOcean(renderer, scene, skyUniforms) {
           float eroded=smoothstep(.90-density,1.20-density,foamPattern)*sqrt(density);
           foam=mix((crestFresh*1.35+crestHistory*.35)*breaking*fragments*uFoamActivity,eroded,uFoamDetail*.72);
           foam*=1.-smoothstep(150.,2200.,dist);
+        }
+        if(breaker.y>.002||bottom.x<.5){
+          float lace1=fbm(vBase*.75+vec2(t*.10,-t*.07),4),lace2=noise(vBase*4.3-vec2(t*.2,t*.13));
+          foam+=breaker.y*smoothstep(.30,.62,lace1*.72+lace2*.30+breaker.y*.34)*1.25;
+          foam+=smoothstep(.34,.0,bottom.x)*smoothstep(.36,.60,lace1*.8+lace2*.22)*.5;
         }
         foam+=waterWakeFoam*rippleFade*1.55+seaWindrow*.45+kelvinFoam;
         // Billow normals, crease occlusion and thin-film colour adapted from
@@ -614,6 +649,9 @@ export function createOcean(renderer, scene, skyUniforms) {
     uniforms.uRain.value = rain;
   }
 
+  let shoreField=null;const shoreProbe={};
+  /** The seabed beside a coast, or null in open water. */
+  function setShore(field){shoreField=field;}
   /** Surface height and slope at a world point (for the canoe). */
   const waveSetSample={};
   function raw(x, z, t, out) {
@@ -634,6 +672,8 @@ export function createOcean(renderer, scene, skyUniforms) {
       sz += w.y * d;
     }
     const packet=sampleWaveSet(x,z,t,uniforms.uWaveSet.value,uniforms.uWaveSetDir.value,waveSetSample);h+=packet.h;sx+=packet.sx;sz+=packet.sz;
+    const near=shoreField?.at(x,z,shoreProbe);
+    if(near){const depth=near.depth,s=near.seaward,k=shoreField.shoal(depth);h*=k;sx*=k;sz*=k;dx*=k;dz*=k;h+=shoreField.surf(x,z,s,depth,t);}
     out.h = h; out.sx = sx; out.sz = sz; out.dx = dx; out.dz = dz;
     return out;
   }
@@ -659,5 +699,5 @@ export function createOcean(renderer, scene, skyUniforms) {
     rippleNext = (rippleNext + 1) % ripples.length;
   }
 
-  return { mesh, uniforms, setSea, sample, addRipple, get hsWind() { return hsWind; } };
+  return { mesh, uniforms, setSea, setShore, sample, addRipple, get hsWind() { return hsWind; } };
 }

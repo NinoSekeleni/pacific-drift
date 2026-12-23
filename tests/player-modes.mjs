@@ -26,4 +26,7 @@ for(let i=0;i<900;i++)step(v,.1,{steer:0,throttle:0},null);assert.ok(Math.abs(v.
 for(let i=0;i<600;i++)step(v,.1,{steer:0,throttle:-.5},null);assert.ok(v.speed<-1);const h0=v.heading;step(v,1,{steer:1,throttle:-.5},null);assert.ok(((v.heading-h0+540)%360-180)<0,'astern, the helm turns the other way');
 // Walking (no throttle in the input) never moves the launch under power.
 const w=newVoyage(0);w.boat='launch';for(let i=0;i<300;i++)step(w,.1,{steer:0,paddle:0,throttle:0},null);assert.ok(Math.abs(w.speed)<1e-6);
+// Ashore: on foot from either boat, never at the oars or the wheel, and back to the boat's own mode.
+for(const a of ['row','sail','throttleUp','steerLeft','fish'])assert.ok(!Object.values(KEYMAP.shore).includes(a),a);assert.equal(actionFor('shore','KeyE'),'interact');
+modes.setVessel('rowboat');modes.ashore();assert.equal(modes.mode,'shore');modes.aboard();assert.equal(modes.mode,'row');modes.setVessel('launch');modes.ashore();modes.aboard();assert.equal(modes.mode,'walk');
 console.log('PASS one meaning per key per mode, mode transitions, throttle detent and launch response');

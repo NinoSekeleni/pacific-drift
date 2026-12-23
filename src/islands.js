@@ -151,11 +151,11 @@ function buildMesh(poly, boatLat, boatLng, range) {
   g.setIndex(idx);
   g.computeVertexNormals();
   g.computeBoundingSphere();
-  return { geometry: g, anchor, big, window: [x0, y0, x1, y1], rin };
+  return { geometry: g, anchor, big, window: [x0, y0, x1, y1], rin, grid: { pos, W, H, widthM, heightM } };
 }
 
 export function createIslands(scene, land, skyUniforms) {
-  const uniforms = Object.assign({}, skyUniforms, { uFog: { value: new THREE.Vector3() }, uVis: { value: 30000 } });
+  const uniforms = Object.assign({}, skyUniforms, { uFog: { value: new THREE.Vector3() }, uVis: { value: 30000 }, uPatch: { value: new THREE.Vector3(0, 0, 0) } });
   const mat = new THREE.ShaderMaterial({
     uniforms,
     vertexColors: true,
@@ -163,6 +163,8 @@ export function createIslands(scene, land, skyUniforms) {
       varying vec3 vCol;
       varying vec3 vN;
       varying float vDist;
+      varying vec3 vP;
+      varying vec2 vXZ;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         float d = length(wp.xz - cameraPosition.xz);
@@ -170,6 +172,8 @@ export function createIslands(scene, land, skyUniforms) {
         float far = max(d - dh, 0.0);
         wp.y -= far * far / (2.0 * ${R_EFF.toFixed(1)});
         vDist = d;
+        vP = position;
+        vXZ = wp.xz;
         vCol = color;
         vN = normalize(mat3(modelMatrix) * normal);
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -187,13 +191,27 @@ export function createIslands(scene, land, skyUniforms) {
       varying vec3 vCol;
       varying vec3 vN;
       varying float vDist;
+      varying vec3 vP;
+      varying vec2 vXZ;
+      uniform vec3 uPatch;
       void main() {
+        // The detailed shore stands in for this ground close to the boat
+        if (uPatch.z > 0.0 && length(vXZ - uPatch.xy) < uPatch.z) discard;
         vec3 N = normalize(vN);
+        float close = 1.0 - smoothstep(2500.0, 14000.0, vDist);
+        float canopy = fbm(vP.xz / 34.0, 4), broad = fbm(vP.xz / 420.0, 3);
+        N = normalize(N + vec3(noise(vP.xz / 11.0) - 0.5, 0.0, noise(vP.zx / 13.0 + 4.0) - 0.5) * 0.75 * close);
+        vec3 land = vCol * mix(1.95, 1.05, smoothstep(0.35, 0.62, dot(vCol, vec3(0.333))));
+        float green = smoothstep(0.02, 0.07, vCol.g - vCol.r);
+        land *= mix(1.0, 0.62 + 0.85 * canopy, green * (0.35 + 0.65 * close));
+        land = mix(land, land * vec3(1.35, 1.12, 0.80), green * smoothstep(0.42, 0.62, broad) * 0.7);
+        float cliff = smoothstep(0.78, 0.55, normalize(vN).y) * smoothstep(8.0, 30.0, vP.y);
+        land = mix(land, vec3(0.44, 0.37, 0.30) * (0.55 + 0.45 * fbm(vP.xz / 9.0 + vP.y / 14.0, 4) + 0.4 * noise(vec2(vP.y / 2.0 + fbm(vP.xz / 33.0, 3) * 5.0, 1.0))), cliff * 0.8);
         float sunUp = smoothstep(-0.05, 0.03, uSunDir.y);
-        vec3 amb = mix(uHor * 0.45, uZen * 0.9 + uHor * 0.3, 0.5 + 0.5 * N.y) * (1.0 - 0.4 * uDarkness);
+        vec3 amb = mix(uHor * 0.55, uZen * 0.9 + uHor * 0.45, 0.5 + 0.5 * N.y) * (1.0 - 0.4 * uDarkness);
         vec3 lit = uSunCol * max(dot(N, uSunDir), 0.0) * 1.2 * sunUp * (1.0 - 0.75 * uDarkness)
                  + vec3(0.55, 0.6, 0.72) * max(dot(N, uMoonDir), 0.0) * uMoonLight * 0.12 + amb;
-        vec3 col = vCol * lit;
+        vec3 col = land * lit;
         col = mix(col, uFog, 1.0 - exp(-vDist / uVis));
         gl_FragColor = vec4(col, 1.0);
       }`
@@ -243,7 +261,7 @@ export function createIslands(scene, land, skyUniforms) {
     mesh.frustumCulled = false;
     mesh.layers.set(LAYER_FAR);
     scene.add(mesh);
-    active.set(job.poly.id, { mesh, anchor: built.anchor, poly: job.poly, big: built.big, rin: built.rin });
+    active.set(job.poly.id, { mesh, anchor: built.anchor, poly: job.poly, big: built.big, rin: built.rin, grid: built.grid });
   }
 
   /** Per frame: place meshes relative to the render origin, pick render layers, return cloud anchors. */
@@ -265,7 +283,20 @@ export function createIslands(scene, land, skyUniforms) {
     return anchors.slice(0, 4);
   }
 
-  return { uniforms, update, get nearest() { return nearest; }, get activeCount() { return active.size; } };
+  /** Ground height of the distant mesh around (lat, lng), in metres east and south of it. */
+  function heightSampler(id, lat, lng) {
+    const a = active.get(id); if (!a?.grid) return () => 0;
+    const { pos, W, H, widthM, heightM } = a.grid, o = toLocal(lat, lng, a.anchor.lat, a.anchor.lng, {});
+    return (x, z) => {
+      const u = ((x + o.x) / widthM + 0.5) * (W - 1), v = (0.5 - (z + o.z) / heightM) * (H - 1);
+      if (u < 0 || v < 0 || u >= W - 1 || v >= H - 1) return 0;
+      const i = u | 0, j = v | 0, fx = u - i, fy = v - j, h = (p, q) => Math.max(0, pos[(q * W + p) * 3 + 1]);
+      return (h(i, j) * (1 - fx) + h(i + 1, j) * fx) * (1 - fy) + (h(i, j + 1) * (1 - fx) + h(i + 1, j + 1) * fx) * fy;
+    };
+  }
+  const setPatch = (p) => { if (p) uniforms.uPatch.value.set(p.x, p.z, p.r); else uniforms.uPatch.value.set(0, 0, 0); };
+
+  return { uniforms, update, heightSampler, setPatch, hasMesh: (id) => active.has(id), get nearest() { return nearest; }, get activeCount() { return active.size; } };
 }
 
 /* ---------------- Seabirds ---------------- */

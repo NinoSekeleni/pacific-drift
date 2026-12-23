@@ -27,22 +27,33 @@ export function newVoyage(now = Date.now()) {
   };
 }
 
-export function loadVoyage() {
+export function readSave(raw) {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return null;
-    const s = JSON.parse(raw);
-    if (s && s.v === 1 && Number.isFinite(s.lat) && Number.isFinite(s.lng)) return s;
-  } catch (e) { /* storage unavailable */ }
+    const s = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (s && s.v === 1 && Number.isFinite(s.lat) && Number.isFinite(s.lng) && Math.abs(s.lat) <= 90 && Number.isFinite(s.t) && Number.isFinite(s.start) && Array.isArray(s.track)) return s;
+  } catch (e) { /* not a voyage */ }
   return null;
 }
 
+export function loadVoyage() {
+  try {
+    const main = readSave(localStorage.getItem(KEY));
+    if (main) return main;
+  } catch (e) { /* storage unavailable */ }
+  // A save cut short by a crash or a full disk falls back to the last daily copy.
+  try { return readSave(localStorage.getItem(KEY + '-copy')); } catch (e) { return null; }
+}
+
+let copied = 0;
 export function saveVoyage(s) {
-  try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable */ }
+  let text;
+  try { text = JSON.stringify(s); localStorage.setItem(KEY, text); } catch (e) { return false; }
+  if (Math.abs(s.t - copied) > 6 * 3600e3) { copied = s.t; try { localStorage.setItem(KEY + '-copy', text); } catch (e) { /* the main save is what matters */ } }
+  return true;
 }
 
 export function clearVoyage() {
-  try { localStorage.removeItem(KEY); } catch (e) { /* storage unavailable */ }
+  try { localStorage.removeItem(KEY); localStorage.removeItem(KEY + '-copy'); } catch (e) { /* storage unavailable */ }
 }
 
 const angleDiff = (a, b) => ((((a - b) % 360) + 540) % 360) - 180;
@@ -141,20 +152,96 @@ export function step(s, dt, input, land, cache = {}) {
   return { w, c, sog: Math.hypot(ve, vn), ve, vn, twa };
 }
 
-/** Replay the time nobody was aboard. The lashed steering oar holds the heading. */
+/** How far off an unattended boat waits when it comes in toward a coast. */
+export const HOLD_OFF = 1800;
+const SEARCH = 300e3;     // how far out a coast is looked for
+const TOP_SPEED = 9;      // m/s, faster than any hull, sail and current together
+
+/**
+ * Replay the time nobody was aboard, a minute at a time, yielding now and then so a caller can
+ * keep the page alive. The lashed steering oar holds the heading.
+ *
+ * Coastlines are only consulted when the boat could have reached one: the distance to the nearest
+ * shore says how long the sea must stay open, which is what makes weeks at sea quick to replay.
+ * With providers.holdOffshore the boat heaves to HOLD_OFF metres out instead of coming ashore
+ * alone, so the landing always belongs to the player.
+ */
+export function* replay(s, now, land, onStep, providers = {}) {
+  const from = s.t, fromDist = s.dist, cache = { ...providers }, STEP = 60;
+  const hold = !!providers.holdOffshore && !!land?.coastDistance;
+  let clearUntil = -Infinity, peak = 0, n = 0, arrived = false;
+  while (!s.landfall && !s.holding && now - s.t > 0) {
+    const dt = Math.min(STEP, (now - s.t) / 1000);
+    let near = land;
+    if (land?.coastDistance) {
+      if (s.t >= clearUntil) {
+        const next = land.coastDistance(s.lat, s.lng, SEARCH), d = Math.min(next.d, SEARCH);
+        // Only an approach is held. A boat leaving a coast may slip back a little while it gathers way.
+        if (hold && next.d < HOLD_OFF && peak > 0 && next.d < Math.max(peak - 150, 500)) {
+          s.holding = { t: s.t, name: next.poly?.name || 'an unnamed shore', d: Math.round(next.d), lat: next.lat, lng: next.lng };
+          s.speed = 0; s.sail = false; arrived = true;
+          break;
+        }
+        peak = next.d < HOLD_OFF * 2 ? Math.max(peak, next.d) : HOLD_OFF * 2;
+        clearUntil = s.t + Math.max(0, d - HOLD_OFF) / TOP_SPEED * 1000;
+      }
+      if (s.t < clearUntil) near = null;
+    }
+    const conditions = step(s, dt, { paddle: 0, steer: 0 }, near, cache);
+    onStep?.(conditions);
+    if (++n % 240 === 0) yield { done: (s.t - from) / Math.max(1, now - from), steps: n };
+    if (n > 800000) break;
+  }
+  if (s.holding || s.landfall) s.t = Math.max(s.t, now);
+  thinTracks(s);
+  return { away: now - from, distance: s.dist - fromDist, landed: !!s.landfall, held: arrived };
+}
+
 export function catchUp(s, now, land, onStep, providers = {}) {
-  const from = s.t, fromDist = s.dist;
-  const cache = {...providers};
-  const STEP = 60;
-  let n = 0;
-  while (!s.landfall && now - s.t > STEP * 1000) {
-    const conditions = step(s, STEP, { paddle: 0, steer: 0 }, land, cache);
-    onStep?.(conditions);
-    if (++n > 400000) break;
+  const run = replay(s, now, land, onStep, providers);
+  for (;;) { const r = run.next(); if (r.done) return r.value; }
+}
+
+/** The same replay in short slices, so the page can draw the track while it is worked out. */
+export async function catchUpGently(s, now, land, onStep, providers = {}, { onProgress = null, slice = 12 } = {}) {
+  const run = replay(s, now, land, onStep, providers);
+  let began = performance.now();
+  for (;;) {
+    const r = run.next();
+    if (r.done) return r.value;
+    if (performance.now() - began > slice) {
+      onProgress?.(r.value.done, s);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      began = performance.now();
+    }
   }
-  if (!s.landfall && now - s.t > 0) {
-    const conditions = step(s, (now - s.t) / 1000, { paddle: 0, steer: 0 }, land, cache);
-    onStep?.(conditions);
-  }
-  return { away: now - from, distance: s.dist - fromDist, landed: !!s.landfall };
+}
+
+/** Keep long voyages light: the recent track stays at ten-minute detail, older track is thinned. */
+export function thinTracks(s, max = 2400) {
+  const thin = (track) => {
+    while (track.length > max) {
+      const keep = Math.floor(track.length / 2);
+      const old = track.slice(0, keep).filter((_, i) => i % 2 === 0);
+      track.splice(0, keep, ...old);
+    }
+  };
+  if (s.track) thin(s.track);
+  if (s.est?.track) thin(s.est.track);
+}
+
+/** Leave the beach: the voyage goes on from here, and the landing stays in its record. */
+export function putToSea(s, now, headingDeg) {
+  s.landfall = null; s.holding = null; s.sail = false;
+  s.t = now; s.speed = 0;
+  if (Number.isFinite(headingDeg)) s.heading = (headingDeg + 360) % 360;
+}
+
+/** Remember a landing. Returns true the first time this shore is reached on this voyage. */
+export function recordLanding(s) {
+  const L = s.landfall; if (!L) return false;
+  s.landings ??= [];
+  const known = s.landings.some((p) => p.name === L.name && distance(p.lat, p.lng, L.lat, L.lng) < 60e3);
+  if (!known) s.landings.push({ t: L.t, name: L.name, lat: +L.lat.toFixed(4), lng: +L.lng.toFixed(4), dist: Math.round(s.dist) });
+  return !known;
 }

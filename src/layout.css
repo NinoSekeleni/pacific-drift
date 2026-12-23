@@ -259,3 +259,57 @@ body.touch-layout[data-mode="walk"] .use-btn{left:auto;right:calc(112px + env(sa
 .cross-status{min-height:1.5em;margin:10px 0 0}
 @media (max-width:700px){.cross-wrap{grid-template-columns:1fr}.cross-grid{--cell:min(28px,calc((100vw - 60px)/13))}.word-row{grid-template-columns:repeat(5,42px)}.word-tile{height:42px}.puzzle-book .word-key{min-width:26px;padding:0 4px}}
 .puzzle-book:focus{outline:none}
+
+/* ---------- Quiet sky: tools fade while the player simply looks and rows ---------- */
+.utility-bar,.hud-top,.compass-wrap,.voyage-guidance{transition:opacity .9s ease}
+.quiet .utility-bar{opacity:0;pointer-events:none}
+.quiet .hud-top{opacity:.5}
+.quiet .wordmark{opacity:0;transition:opacity .9s ease}
+.quiet .compass-wrap{opacity:.72}
+.touch-layout.quiet .utility-bar{opacity:.28;pointer-events:auto}
+
+/* ---------- Arriving ---------- */
+.arrival-card{position:fixed;z-index:24;left:50%;top:21vh;transform:translate(-50%,10px);width:min(680px,calc(100vw - 36px));text-align:center;pointer-events:none;opacity:0;transition:opacity 1.4s ease,transform 1.8s ease;text-shadow:0 2px 26px rgba(4,12,18,.75),0 1px 3px rgba(4,12,18,.5)}
+.arrival-card.show{opacity:1;transform:translate(-50%,0)}
+.arrival-card h2{margin:0 0 8px;font:400 clamp(26px,5vw,46px)/1.12 var(--font-display);color:#fff8e9;text-wrap:balance}
+.arrival-card p{margin:0;font:500 16px/1.5 var(--font-body);color:#f3ecdd}
+.arriving .arrival-card,.at-home .arrival-card{visibility:hidden}
+.shore-panel{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:7px;padding:8px 10px;background:rgba(9,14,18,.82);border:1px solid var(--line);border-radius:10px;backdrop-filter:blur(12px)}
+.shore-panel[hidden]{display:none}
+.shore-place{padding:0 6px;font:600 13px var(--font-body);color:var(--ink)}
+.shore-panel button{min-height:38px;padding:8px 12px;background:#0f1b22;border:1px solid var(--line);border-radius:6px;color:var(--ink);font:500 13px var(--font-body);cursor:pointer}
+.shore-panel button:hover{background:#1a2a33}
+.shore-panel button[hidden]{display:none}
+.shore-panel kbd{margin-left:5px;font:600 10px var(--font-body);opacity:.7}
+.touch-layout .shore-panel kbd{display:none}
+.touch-layout .shore-panel button{min-height:44px}
+.ashore .utility-btn[data-panel="view"],.ashore .utility-btn[data-action="fish"],.ashore #equipmentToggle{display:none}
+.end-voyage{justify-self:start;background:none;border:0;padding:6px 0;color:rgba(27,29,31,.66);font:500 13px var(--font-body);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+
+/* ---------- Coming back ---------- */
+.returning{width:min(440px,84vw);justify-self:center}
+.returning canvas{display:block;width:100%;height:190px;border-radius:8px;background:#e9e3d6;--chart-ink:#1b1d1f}
+.returning p{margin:8px 0 0;font:500 14px var(--font-body);font-variant-numeric:tabular-nums;color:var(--ink-soft)}
+.returning[hidden]{display:none}
+
+/* ---------- Backup ---------- */
+.home-studio-link.as-button{background:none;border:0;cursor:pointer;font:inherit;font-size:12px;color:var(--ink-soft)}
+.backup{align-items:center;justify-content:center;background:rgba(5,10,13,.74);padding:16px;overflow:auto}
+.backup-card{width:min(520px,100%);max-height:calc(100dvh - 32px);overflow:auto;padding:22px 24px 24px;background:#0d171d;border:1px solid var(--line);border-radius:12px;color:var(--ink);font:400 15px/1.55 var(--font-body)}
+.backup-card header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.backup-card h2{margin:0;font:600 21px/1.25 var(--font-body)}
+.backup-card h3{margin:22px 0 6px;padding-top:18px;border-top:1px solid var(--line);font:600 16px var(--font-body)}
+.backup-card p{margin:10px 0}
+.backup-now{color:#fff}
+.backup-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.backup-actions button,.file-button,.backup-found button{display:inline-flex;align-items:center;min-height:44px;padding:9px 14px;background:#14242d;border:1px solid var(--line);border-radius:6px;color:var(--ink);font:500 14px var(--font-body);cursor:pointer}
+.backup-actions button:first-child:not(.file-button),.backup-found button{background:var(--ink);color:var(--night)}
+.file-button input{position:absolute;width:1px;height:1px;opacity:0}
+.file-button:focus-within{outline:2px solid var(--ink);outline-offset:2px}
+.backup-card textarea{width:100%;margin-top:6px;padding:10px;background:#0a1318;border:1px solid var(--line);border-radius:6px;color:var(--ink);font:400 16px/1.4 var(--font-body);resize:vertical}
+.backup-found{padding:12px 14px;border:1px solid var(--line);border-radius:8px}
+#backupStatus:empty{display:none}
+
+/* Full dialogs sit above the voyage tools */
+.landfall,.backup{z-index:44}
+.logbook{z-index:46}

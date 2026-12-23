@@ -118,4 +118,31 @@ export class Land {
     }
     return best;
   }
+
+  /**
+   * Distance (m) to the nearest shoreline, measured to the coast's edges rather than only its
+   * vertices, and the point on it. {d: Infinity} when nothing lies within radius.
+   */
+  coastDistance(lat, lng, radius) {
+    const kx = DEG * R_EARTH * Math.cos(lat * DEG), ky = DEG * R_EARTH;
+    let best2 = radius * radius, best = { d: Infinity, poly: null, lat: 0, lng: 0 };
+    for (const p of this.near(lat, lng, radius)) {
+      const n = p.pts.length / 2;
+      let bx = 0, by = 0, have = false;
+      for (let k = 0; k <= n; k++) {
+        const j = k % n, px = wrapLng(p.pts[j * 2] - lng) * kx, py = (p.pts[j * 2 + 1] - lat) * ky;
+        if (have && Math.abs(px - bx) < 180 * kx) {
+          const reach = Math.sqrt(best2);
+          if (!((px > reach && bx > reach) || (px < -reach && bx < -reach) || (py > reach && by > reach) || (py < -reach && by < -reach))) {
+            const dx = px - bx, dy = py - by, l2 = dx * dx + dy * dy;
+            const t = l2 > 0 ? Math.max(0, Math.min(1, -(bx * dx + by * dy) / l2)) : 0;
+            const cx = bx + dx * t, cy = by + dy * t, d2 = cx * cx + cy * cy;
+            if (d2 < best2) { best2 = d2; best = { d: Math.sqrt(d2), poly: p, lat: lat + cy / ky, lng: wrapLng(lng + cx / kx) }; }
+          }
+        }
+        bx = px; by = py; have = true;
+      }
+    }
+    return best;
+  }
 }

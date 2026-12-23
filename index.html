@@ -175,6 +175,7 @@
       <p class="lede" id="introLede">A small boat. An open ocean. Find a shore.</p>
       <button id="begin" class="begin" type="button" disabled>Begin the voyage <span aria-hidden="true">↘</span></button>
       <p class="fine" id="loadNote">Preparing your boat…</p>
+      <div class="returning" id="returning" hidden><canvas id="returnChart" aria-label="The course sailed while you were away"></canvas><p id="returnText" aria-live="off"></p></div>
       <p class="fine" id="arrivalHint" hidden></p>
       <details class="home-help" id="homeHelp">
         <summary>How to play</summary>
@@ -187,7 +188,7 @@
           <li><kbd>C</kbd> stars</li><li><kbd>J</kbd> logbook</li>
           <li><kbd>M</kbd> sound</li><li><kbd>Esc</kbd> pause</li>
         </ul>
-        <p class="fine">Your voyage continues while you are away. Leave the sail up to hold your heading, or lower it to drift. Your progress stays in this browser.</p>
+        <p class="fine">Your voyage continues while you are away. Leave the sail up to hold your heading, or lower it to drift. If it raises land without you, it waits offshore. Your progress stays in this browser, so keep a backup of a long voyage.</p>
         <label class="home-weather-mode" for="homeConditionsMode">World conditions
           <select id="homeConditionsMode"><option value="journey">Natural weather journey</option><option value="live">Live conditions · real-world time</option><option value="experience">Experience · my local time</option></select>
         </label>
@@ -198,6 +199,7 @@
         </div>
         <p class="away" id="awayNote" hidden></p>
       </details>
+      <button type="button" id="openBackup" class="home-studio-link as-button">Back up or restore a voyage</button>
       <a id="homeStudioLink" class="home-studio-link" href="?environment">Environment studio</a>
     </div>
   </section>
@@ -210,9 +212,27 @@
         <p id="landfallText"></p>
         <dl id="landfallStats" class="stats"></dl>
         <button id="readLog" class="mode-toggle paper" type="button">Read the ship's log</button>
-        <button id="newVoyage" class="begin dark" type="button">Start a new voyage</button>
+        <button id="chartLeave" class="begin dark" type="button">Put to sea again</button>
+        <button id="stayAshore" class="mode-toggle paper" type="button">Stay here a while</button>
+        <button id="newVoyage" class="end-voyage" type="button">End this voyage and start again</button>
       </div>
       <canvas id="chart" class="chart" aria-label="Chart of your voyage"></canvas>
+    </div>
+  </section>
+
+  <section class="overlay backup" id="backup" hidden>
+    <div class="backup-card">
+      <header><h2 id="backupTitle">Keep this voyage safe</h2><button type="button" class="icon-btn" id="backupClose" aria-label="Close">×</button></header>
+      <p>Your voyage lives only in this browser, and browsers sometimes clear what sites have stored. A backup is made on your device and nothing is uploaded.</p>
+      <p id="backupNow" class="backup-now"></p>
+      <div class="backup-actions"><button type="button" id="backupFile">Save a complete file</button><button type="button" id="backupLink">Copy a link for another device</button></div>
+      <p class="fine">The file keeps the whole track, log and catch journal. The link carries the voyage with a simpler track.</p>
+      <h3>Restore a voyage</h3>
+      <label for="backupText">Paste a link or code, or choose a file</label>
+      <textarea id="backupText" rows="3" spellcheck="false" autocomplete="off"></textarea>
+      <div class="backup-actions"><label class="file-button">Choose a file<input type="file" id="backupPick" accept=".json,application/json"></label><button type="button" id="backupRead">Check it</button></div>
+      <div id="backupFound" class="backup-found" hidden><p></p><button type="button" id="backupUse">Replace this voyage with it</button></div>
+      <p id="backupStatus" role="status"></p>
     </div>
   </section>
 

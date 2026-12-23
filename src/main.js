@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { Land, toLocal, distance, bearing } from './geo.js';
 import { skyBodies, bodyDir, equatorialToLocal } from './astro.js';
-import { newVoyage, loadVoyage, saveVoyage, clearVoyage, step, catchUp, useStorageKey } from './voyage.js';
+import { newVoyage, loadVoyage, saveVoyage, clearVoyage, step, catchUp, catchUpGently, useStorageKey } from './voyage.js';
+import { createShore } from './shore.js';
+import { createAshore } from './ashore.js';
+import { createAdaptiveResolution } from './adaptive-resolution.js';
+import { createBackupPanel } from './backup-panel.js';
+import { createQuietInterface } from './quiet-interface.js';
 import { createSky, palette, LAYER_FAR, LAYER_NEAR } from './sky.js';
 import {createFishing} from './fishing.js';
 import {createMarineLife} from './marine-life.js';
@@ -55,7 +60,7 @@ import {createLaunchInstruments,defaultSwitches,radarEcho,SWITCHES,RADAR_RANGE_N
 
 THREE.ColorManagement.enabled = false;
 const DEG = Math.PI / 180;
-const params = new URLSearchParams(location.search);
+const params = new URLSearchParams(window.__pdStart || location.search); // a test page may choose the start
 const PREVIEW = params.has('environment');
 const DEBUG = params.has('debug') || PREVIEW;
 let environment=null;
@@ -101,7 +106,9 @@ renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 renderer.autoClear = false;
 renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.shadowMap.autoUpdate=false;
 const isTouch = window.matchMedia('(pointer: coarse)').matches;
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isTouch ? 1.4 : 1.75));
+const fullRatio = Math.min(window.devicePixelRatio || 1, isTouch ? 1.4 : 1.75);
+renderer.setPixelRatio(fullRatio);
+const resolution = createAdaptiveResolution({ max: fullRatio, min: Math.min(fullRatio, isTouch ? .7 : .8), onChange(ratio) { renderer.setPixelRatio(ratio); lensRain.resize(); rain.resize(); } });
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 
 const scene = new THREE.Scene();
@@ -221,8 +228,9 @@ let fishing=null,motorboat=null,selectedVessel='rowboat';
 const marineLife=createMarineLife(renderer,ocean,{mobile:isTouch});
 let worldArrival=null,arrivalPlayed=false;
 let returningVoyage=false,playHintShown=false;
-let landfallShown = false;
-const simCache = {};
+// Unattended, the boat waits off a coast; the landing belongs to the player.
+const simCache = { holdOffshore: true };
+let shore = null, ashore = null, catchingUp = false;
 const liveWeather=createLiveWeather();
 let conditionsMode='journey';
 try{const saved=localStorage.getItem('pacific-drift-conditions-mode');if(['live','experience','journey'].includes(saved))conditionsMode=saved;}catch{}
@@ -314,13 +322,14 @@ for(const el of [$('touch'),canvas,document.querySelector('.compass-wrap'),modeH
 
 function renderHelp(){
   const h=helpFor(modes.mode,voyage?.boat),panel=$('controlsHud'),touch=compactLayout();
-  const touchRows={row:[['Hold Row','row'],['◂ ▸','steer'],['Drag','look around']],walk:[['▴ ▾ ◂ ▸','walk the deck'],['Drag','look around'],['Use','the helm or the rod when beside them']],helm:[['+ −','throttle'],['◂ ▸','steer'],['Neutral','stop the engine pushing']],fish:[['Hold Cast','wind up, release to cast'],['Strike','when the float dives'],['Hold Reel','reel; release to ease']]}[modes.mode]||[];
+  const touchRows={row:[['Hold Row','row'],['◂ ▸','steer'],['Drag','look around']],walk:[['▴ ▾ ◂ ▸','walk the deck'],['Drag','look around'],['Use','the helm or the rod when beside them']],helm:[['+ −','throttle'],['◂ ▸','steer'],['Neutral','stop the engine pushing']],shore:[['▴ ▾ ◂ ▸','walk'],['Drag','look around'],['Use','the boat, the fire or a shell beside you']],fish:[['Hold Cast','wind up, release to cast'],['Strike','when the float dives'],['Hold Reel','reel; release to ease']]}[modes.mode]||[];
   const rows=touch?touchRows:h.rows,common=touch?[]:h.common;
   const status=voyage?.boat==='launch'?`<span>${throttle.label()}</span><span>${lanternOn?'Lantern lit':'Lantern out'}</span>`:`<span id="sailOut">${voyage?.sail?'Sail up':'Sail down'}</span><span id="lampOut">${lanternOn?'Lantern lit':'Lantern out'}</span>`;
   panel.innerHTML=`<p class="help-mode">${h.title}</p><div class="ch-status">${status}</div><ul class="ch-keys">${[...rows,...common].map(([k,t])=>`<li><kbd>${k}</kbd> ${t}</li>`).join('')}</ul><p class="help-links"><a href="./credits.html" target="_blank" rel="noopener">Sound credits</a> · <a class="help-studio-link" href="?environment">Environment studio</a></p>`;
 }
 function syncModeUi(mode=modes.mode,prev=null){
-  document.body.dataset.mode=mode;document.body.dataset.vessel=voyage?.boat==='launch'?'launch':'rowboat';
+  // On foot ashore uses the same on-screen controls as walking the deck.
+  document.body.dataset.mode=mode==='shore'?'walk':mode;document.body.classList.toggle('ashore',mode==='shore');document.body.dataset.vessel=voyage?.boat==='launch'?'launch':'rowboat';
   modeHud.querySelector('.helm-panel').hidden=mode!=='helm';
   const paddle=document.querySelector('.paddle-btn');if(paddle)paddle.hidden=mode!=='row';
   $('tSail').hidden=voyage?.boat==='launch';
@@ -344,7 +353,7 @@ function leaveHelm(after=null){
   if(after)setTimeout(after,650);else hint(compactLayout()?'The engine is in neutral. Walk the deck, or tap Use beside the wheel.':'The engine is in neutral. WASD to walk · E beside the wheel to take the helm.',6000);
 }
 function startFishing(){
-  if(!fishing||!started||paused)return;
+  if(!fishing||!started||paused||modes.mode==='shore')return;
   if(fishing.active){fishing.equip(false);return;}
   if(voyage.boat==='launch'){
     if(modes.mode==='helm'){leaveHelm(()=>walker.glideTo(-0.05,-1.75,1.1,()=>fishing.equip(true)));hint('Engine to neutral. Heading for the open deck.',3000);return;}
@@ -373,7 +382,7 @@ const LIMIT = 80 * DEG;
 function look(dx, dy, sens) {
   yawRel -= dx * sens;
   yawEase=null;
-  yawRel = voyageCamera.external || modes.mode==='walk' || (modes.mode==='fish'&&voyage?.boat==='launch') ? Math.atan2(Math.sin(yawRel),Math.cos(yawRel)) : Math.max(-170 * DEG, Math.min(170 * DEG, yawRel));
+  yawRel = voyageCamera.external || modes.mode==='shore' || modes.mode==='walk' || (modes.mode==='fish'&&voyage?.boat==='launch') ? Math.atan2(Math.sin(yawRel),Math.cos(yawRel)) : Math.max(-170 * DEG, Math.min(170 * DEG, yawRel));
   pitch = Math.max(-LIMIT, Math.min(LIMIT, pitch - dy * sens));
 }
 function resetStudioCamera(angle=-.07){
@@ -429,6 +438,7 @@ canvas.addEventListener('mousedown', (e) => {
 window.addEventListener('mouseup', () => { dragging = false; });
 
 function toggleSail() {
+  if(voyage.landfall){toast('The boat is on the sand. Put to sea first.');return;}
   if(voyage.boat==='launch'){toast('Use W or the forward control to power the launch. Release to coast.');return;}
   voyage.sail = !voyage.sail;
   log.add(voyage.sail ? `Raised the sail and lashed the steering, heading ${Math.round(voyage.heading)}°.` : 'Lowered the sail and let her drift.', 'canoe');
@@ -475,13 +485,14 @@ function runAction(action){
     case 'puzzles':openPuzzles();break;
     case 'mapZoomIn':minimap?.zoom(-1);break;
     case 'mapZoomOut':minimap?.zoom(1);break;
-    case 'sail':toggleSail();break;
+    case 'sail':if(voyage.landfall)ashore?.interact();else toggleSail();break;
+    case 'putToSea':if(voyage.landfall)ashore?.depart();break;
     case 'inspectPointed':if(itemUnderPointer)inspectEquipment(itemUnderPointer);break;
     case 'fish':startFishing();break;
     case 'stowRod':fishing?.equip(false);break;
     case 'reelIn':fishing?.retrieve();break;
     case 'fishAction':fishing?.actionDown();break;
-    case 'interact':if(walker.nearHelm())takeHelm();else if(itemUnderPointer)inspectEquipment(itemUnderPointer);else hint(walker.onOpenDeck()?'Press G to fish from here, or walk forward to the wheel.':'Walk up beside the wheel to take the helm.',3500);break;
+    case 'interact':if(voyage.landfall&&(modes.mode==='shore'||!walker.nearHelm())){ashore?.interact();break;}if(walker.nearHelm())takeHelm();else if(itemUnderPointer)inspectEquipment(itemUnderPointer);else hint(walker.onOpenDeck()?'Press G to fish from here, or walk forward to the wheel.':'Walk up beside the wheel to take the helm.',3500);break;
     case 'leaveHelm':leaveHelm();break;
     case 'neutral':throttle.neutral();break;
   }
@@ -605,7 +616,7 @@ function pause() {
   $('introTitle').textContent = 'Paused';
   $('introLede').textContent = 'Take a breath. The ocean keeps moving.';
   $('awayNote').hidden = true;
-  $('begin').textContent = 'Return to the boat';
+  $('begin').textContent = modes.mode==='shore' ? 'Return to the shore' : 'Return to the boat';
 }
 function syncControlLayout() {
   const compact = compactLayout();
@@ -614,8 +625,10 @@ function syncControlLayout() {
   document.body.classList.toggle('short-window', window.innerHeight <= 620);
   shell.applyMode();
 }
+let setOut;const settingOut=new Promise(r=>{setOut=r;});
 function begin() {
   if (!land) return;
+  setOut();
   loadSurfaceDetails();
   if(worldArrival?.active)return;
   if(!PREVIEW&&!arrivalPlayed&&worldArrival){
@@ -633,6 +646,8 @@ function enterBoat(lock){
   paused = false;
   $('intro').hidden = true;
   audio.start();
+  if(voyage.holding){const h=voyage.holding;voyage.holding=null;voyage.t=now();ashore?.showCard(h.name==='an unnamed shore'?'Land':h.name,'The boat hove to and waited for you. Bring her in.');hint(compactLayout()?'Land is close. Hold Row and steer for the beach.':'Land is close. W to row in, A and D to steer for the beach.',9000);}
+  ashore?.sync();quiet.wake();
   if(PREVIEW)document.querySelector('.environment-panel').hidden=false;
   syncControlLayout();
   if(!PREVIEW&&!playHintShown){playHintShown=true;syncModeUi(modes.mode,'start');}
@@ -662,13 +677,10 @@ $('navToggle').addEventListener('click', () => {
 });
 
 function showLandfall() {
-  landfallShown = true;
-  $('intro').hidden = true;
-  $('touch').hidden = true;
+  if(!voyage.landfall)return;
+  shell.close();keys.clear();
   radio.setOpen(false);
-  if (!voyage.log || !voyage.log.some((e) => e.kind === 'landfall')) log.add(`Landfall. ${voyage.landfall.name === 'an unnamed shore' ? 'An unnamed shore' : voyage.landfall.name}, after ${humanDuration(voyage.landfall.t - voyage.start)} at sea.`, 'landfall', voyage.landfall.t);
-  paused = true;
-  if (locked) document.exitPointerLock();
+  if (locked) { dragMode = true; document.exitPointerLock(); }
   const L = voyage.landfall;
   const days = Math.max(0, (L.t - voyage.start) / 864e5);
   $('landfallPlace').textContent = L.name === 'an unnamed shore' ? 'An unnamed shore' : L.name;
@@ -680,19 +692,25 @@ function showLandfall() {
     const dd = document.createElement('dd'); dd.textContent = v;
     $('landfallStats').append(dt, dd);
   }
-  $('landfall').hidden = false;
+  if ((voyage.landings?.length ?? 0) > 1) $('landfallText').textContent += ` It is landing number ${voyage.landings.length} of this voyage.`;
+  shell.openModal($('landfall'), { initialFocus: $('stayAshore') });
   requestAnimationFrame(() => drawVoyageChart($('chart'), land, voyage));
 }
+$('stayAshore').addEventListener('click', () => shell.closeModal($('landfall')));
+$('chartLeave').addEventListener('click', () => { shell.closeModal($('landfall')); ashore?.depart(); });
+let endArmed = 0;
 $('newVoyage').addEventListener('click', () => {
+  // Ending weeks at sea takes a second, deliberate press.
+  if (!endArmed) { $('newVoyage').textContent = 'Press again to end this voyage'; endArmed = setTimeout(() => { endArmed = 0; $('newVoyage').textContent = 'End this voyage and start again'; }, 5000); return; }
+  clearTimeout(endArmed); endArmed = 0; $('newVoyage').textContent = 'End this voyage and start again';
+  shell.closeModal($('landfall')); if (modes.mode === 'shore') modes.aboard();
   const keep = voyage.playlist;
   clearVoyage();
   voyage = newVoyage(now());
   voyage.playlist = keep;
   log.attach(voyage);
   saveVoyage(voyage);
-  landfallShown = false;
   origin = null;
-  $('landfall').hidden = true;
   arrivalPlayed=false;returningVoyage=false;started=false;paused=true;
   begin();
 });
@@ -712,6 +730,7 @@ const hullSpray=createHullSpray({canoe,ocean,spray});
 const boatReflections=createBoatReflections(renderer,scene,canoe,ocean,{mobile:isTouch});
 let flash = 0;
 let minimap = null;
+const boatSpot = {};
 const sunV = new THREE.Vector3(), moonV = new THREE.Vector3();
 
 // Distance to the nearest land, searched outward in widening rings and refreshed every few seconds.
@@ -733,6 +752,7 @@ function updateLandDistance(elapsed) {
   nearestLand = Number.isFinite(truth.d) && Number.isFinite(truth.lat) ? { d: truth.d, bearing: bearing(voyage.lat, voyage.lng, truth.lat, truth.lng) } : null;
   const out = $('landOut');
   if (!Number.isFinite(best.d)) { out.textContent = ''; return; }
+  if (voyage.landfall && !reckon) { out.textContent = `Ashore · ${voyage.landfall.name === 'an unnamed shore' ? 'unnamed shore' : voyage.landfall.name}`; return; }
   const km = best.d / 1000;
   const n = km < 10 ? km.toFixed(1) : Math.round(km).toLocaleString();
   out.textContent = `${reckon ? '≈ ' : ''}${n} km to land`;
@@ -758,16 +778,19 @@ function frame() {
   worldArrival?.update(document.hidden?0:dt);
   if(worldArrival?.active)audio.setArrivalMix(worldArrival.state.audio);
   const elapsed = clock.elapsedTime;
+  if (started && !paused && !document.hidden && !worldArrival?.active) resolution.update(rawDt);
   const seaReview=PREVIEW&&params.has('waveAt')&&Number.isFinite(Number(params.get('waveAt')));
   const waveTime=seaReview?Number(params.get('waveAt')):elapsed;
   const tNow = now();
   if(liveEnabled()&&!document.hidden&&elapsed>=nextWeatherCheck){nextWeatherCheck=elapsed+30;liveWeather.refresh(voyage.lat,voyage.lng);}
 
   /* ----- Simulation ----- */
-  if (!voyage.landfall) {
+  if (catchingUp) { cond ??= calmConditions(); }
+  else if (!voyage.landfall && !(voyage.holding && !started)) {
     const gap = (tNow - voyage.t) / 1000;
     if (gap > 5) {
       const r = catchUp(voyage, tNow, land, (conditions) => log.tick(conditions.w),simCache);
+      if (r.held) noteHolding();
       if (r.away > 30 * 60e3) log.add(`Away from the boat for ${humanDuration(r.away)} and travelled ${(r.distance / 1000).toFixed(1)} km. ${voyage.sail ? 'She sailed on by herself.' : 'She drifted on the wind and current.'}`, 'away');
       if (started && r.away > 60000) toast(`You were away for ${humanDuration(r.away)} and travelled ${(r.distance / 1000).toFixed(1)} km. ${voyage.sail ? 'The boat kept sailing on its heading.' : 'The boat drifted with the wind and current.'}`, 5000);
       // A short absence (a hidden tab, a stalled frame) keeps the scene's origin, so a cast survives it.
@@ -799,14 +822,18 @@ function frame() {
       throttle: launch ? throttle.value : undefined
     };
     const g = Math.max(0, (tNow - voyage.t) / 1000);
-    cond = step(voyage, g, input, land, simCache);
+    if(ashore?.leaving){steer=0;rowing=false;}
+    cond = step(voyage, g, ashore?.leaving?{...input,steer:0,paddleForce:0}:input, ashore?.ignoreLand()?null:land, simCache);
     cond.input = input;
     if (started) log.tick(cond.w);
-  } else if (!cond) {
-    cond = step(Object.assign({}, voyage, { track: [] }), 0.001, { paddle: 0, steer: 0 }, null, simCache);
-    cond.input = { paddle: 0, steer: 0 };
+  } else {
+    // Aground, ashore or waiting off a coast: the weather and the clock go on, the boat stays.
+    voyage.t = Math.max(voyage.t, tNow);
+    cond = calmConditions();
+    if (fishing?.active || !started) keys.delete('KeyW');
   }
-  if (voyage.landfall && !landfallShown && land) showLandfall();
+  // The outline was crossed before the detailed shore had been built (a very fast approach).
+  if (voyage.landfall && !voyage.landfall.met) { voyage.landfall.met = true; if (!voyage.landings?.some((p) => p.t === voyage.landfall.t)) ashore?.touchBottom(); }
 
   let w = environment ? (environment.journey?journeyWeather(cond.w,voyage.lat,voyage.lng,environment.journeyStart+(tNow-environment.journeyStart)*20,environment.journeyStart,12345):{...cond.w,...previewWeather(environment)}) : DEBUG && window.__sea ? { ...cond.w, ...window.__sea } : cond.w;
   if(environment?.fronts && fronts.previewing){
@@ -939,7 +966,7 @@ function frame() {
     onPaddleWater: event=>paddleFeedback.water(event,elapsed)
   });
   canoe.eye(eyePos, eyeQuat);
-  paddlerHands.update(dt,canoe.getPaddlePose(),{seat:canoe.seat,eye:canoe.group.worldToLocal(paddlerLocalEye.copy(eyePos)),visible:!fishing?.active&&voyage.boat!=='launch'&&started&&!paused&&!voyageCamera.external&&!inspection.active&&!window.__cam&&!window.__moonCam&&!window.__birdCam&&(!environment||environment.hands)});
+  paddlerHands.update(dt,canoe.getPaddlePose(),{seat:canoe.seat,eye:canoe.group.worldToLocal(paddlerLocalEye.copy(eyePos)),visible:!ashore?.onFoot&&!fishing?.active&&voyage.boat!=='launch'&&started&&!paused&&!voyageCamera.external&&!inspection.active&&!window.__cam&&!window.__moonCam&&!window.__birdCam&&(!environment||environment.hands)});
   hullRain.update(dt,Math.min(1,sm.precip),hor,{enabled:environment?.boatImpacts!==false,strength:environment?.rainImpactStrength??1});
   boatProps?.update(dt,Math.min(1,Math.max(sm.precip,boatWater.wetness)),radio.mediaState());gps.update(dt,elapsed);anbernic.update(dt,elapsed);guidance.update(voyage,gps.route,gps.state,started&&!paused&&!inspection.active&&!binoculars.active&&!worldArrival?.active);if(gps.route!==previousRoute){previousRoute=gps.route;if(gps.route&&started&&!shell.current&&!inspection.active)shell.open('map');}const music=radio.mediaState(),audible=music.on&&(music.mode==='TAPE'?music.spotify.playing:music.status.toLowerCase().includes('on air'));playingChip.hidden=!audible||!started||paused||inspection.active;playingChip.textContent=music.mode==='TAPE'?'♫ Spotify':'♫ '+(music.station||'Radio');
 
@@ -961,10 +988,16 @@ function frame() {
   spray.update(dt, hor, bio,waveTime,{wind:airWind,camera:camNear,onLens:aboardView?(x,y,r)=>lensRain.addDrop(x,y,r):null,sun:sunTint});
   lookEuler.set(pitch, yawRel, 0, 'YXZ');
   lookQuat.setFromEuler(lookEuler);
+  if (ashore && !catchingUp) {
+    const free = started && !paused && !shell.modalOpen && !worldArrival?.active, on = (a) => free && heldAction('shore', a, keys);
+    ashore.update(dt, { yaw: voyage.heading * DEG - yawRel, brisk: on('brisk'), input: { forward: (on('forward') || free && touchInput.forward ? 1 : 0) - (on('back') || free && touchInput.back ? 1 : 0), right: (on('right') || free && touchInput.right ? 1 : 0) - (on('left') || free && touchInput.left ? 1 : 0) } });
+    if (started && !voyage.landfall) ashore.checkKeel();
+  }
   camNear.position.copy(eyePos);
   camNear.quaternion.copy(eyeQuat).multiply(lookQuat);
   voyageCamera.apply(camNear,dt,{boat:canoe.group,heading:voyage.heading*DEG,eyePosition:eyePos,eyeQuaternion:eyeQuat,yaw:yawRel,pitch,ocean,time:waveTime,forceAboard:binoculars.active||inspection.active||fishing?.active});
   if(!binoculars.active&&Math.abs(camFar.fov-camNear.fov)>.005){camFar.fov=camNear.fov;camFar.updateProjectionMatrix();}
+  if (ashore?.onFoot) ashore.camera(camNear, voyage.heading * DEG - yawRel, pitch, lookEuler);
   if (DEBUG && window.__cam) {
     // Debug orbit camera: offset from the boat in its own frame, looking at the hull
     const c = window.__cam;
@@ -1013,6 +1046,7 @@ function frame() {
       cuni.uIsles.value[i].set(a ? a.x : 0, a ? a.z : 0, a ? a.r : 1, a ? capStrength : 0);
     }
     birds.update(dt, camNear.position, islands.nearest, e);
+    shore?.update(dt, waveTime, { lat: voyage.lat, lng: voyage.lng, origin, nearest: islands.nearest, wind: sm.speed, swell: sm.swellH, hold: !!voyage.landfall && shore.ready });
   }
 
   feedingBirds.update(dt,camNear,{time:elapsed,playing:started&&!paused,daylight:e>4,windSpeed:sm.speed,enabled:!environment||environment.birds!==false,currentU:cond?.c?.u??0,currentV:cond?.c?.v??0});
@@ -1128,6 +1162,16 @@ function frame() {
   firstFrame = false;
 }
 
+const shoreRest = { track: [], est: null };
+function calmConditions() {
+  const c = step(Object.assign({}, voyage, shoreRest, { track: [], sail: false }), 0.001, { paddle: 0, steer: 0 }, null, simCache);
+  c.input = { paddle: 0, steer: 0 }; c.sog = c.ve = c.vn = 0; return c;
+}
+function noteHolding() {
+  const h = voyage.holding; if (!h) return;
+  log.add(`Raised ${h.name === 'an unnamed shore' ? 'an unnamed coast' : h.name} with nobody at the oars. Hove to about ${(h.d / 1000).toFixed(1)} km off to wait.`, 'landfall', h.t);
+  if (started) { voyage.holding = null; ashore?.showCard(h.name === 'an unnamed shore' ? 'Land' : h.name, 'The boat hove to and waited for you. Bring her in.'); }
+}
 function onResize() {
   syncControlLayout();
   const a = window.innerWidth / window.innerHeight;
@@ -1138,8 +1182,25 @@ function onResize() {
   lensRain.resize();rain.resize();
 }
 window.addEventListener('resize', onResize);
-document.addEventListener('visibilitychange', () => { if (document.hidden) saveVoyage(voyage); });
-window.addEventListener('pagehide', () => saveVoyage(voyage));
+document.addEventListener('visibilitychange', () => { if (document.hidden && voyage && !catchingUp && !restoring) saveVoyage(voyage); });
+window.addEventListener('pagehide', () => { if (voyage && !catchingUp && !restoring) saveVoyage(voyage); });
+
+/* ---------- Coming back: the missed track is drawn as it is worked out ---------- */
+let awayResult = null;
+async function showReturn() {
+  awayResult = null;
+  if (voyage.landfall || voyage.holding || now() - voyage.t < 6 * 3600e3) return;
+  const box = $('returning'), chart = $('returnChart'), text = $('returnText'), from = voyage.t, began = performance.now();
+  catchingUp = true; box.hidden = false; $('loadNote').hidden = true;
+  let drawn = -Infinity;
+  const paint = () => { drawVoyageChart(chart, land, voyage, { from }); text.textContent = `Day ${Math.floor((voyage.t - voyage.start) / 864e5) + 1} · ${Math.round(voyage.dist / 1000).toLocaleString()} km`; drawn = performance.now(); };
+  paint();
+  awayResult = await catchUpGently(voyage, now(), land, (conditions) => log.tick(conditions.w), simCache, { onProgress() { if (performance.now() - drawn > 60) paint(); } });
+  paint(); catchingUp = false; document.body.dataset.replayMs = String(Math.round(performance.now() - began));
+}
+const quiet = createQuietInterface({ active: () => started && !paused && !shell.current && !shell.modalOpen && !radio.open && !inspection.active && !fishing?.active && modes.mode !== 'helm' });
+const backup = createBackupPanel({ shell, toast, getVoyage: () => voyage, isTest: DEBUG, onRestore(next) { voyage = next; saveVoyage(voyage); restoring = true; location.replace(location.pathname + location.search); } });
+let restoring = false;
 
 /* ---------- Boot ---------- */
 async function boot() {
@@ -1152,6 +1213,12 @@ async function boot() {
   gpsLandData=landData;
   worldArrival=createWorldArrival({renderer,land,isTouch,base:BASE});
   islands = createIslands(scene, land, sky.uniforms);
+  shore = createShore(scene, land, islands, ocean, { low: isTouch });
+  ashore = createAshore({ shore, modes, log, toast, hint, getVoyage: () => voyage, getOrigin: () => origin, save: saveVoyage, now, duration: humanDuration, compact: compactLayout,
+    getBoat: () => { toLocal(voyage.lat, voyage.lng, origin.lat, origin.lng, boatSpot); return boatSpot; }, onChart: showLandfall, step(dry) { if (!dry) audio.splash(.18); },
+    onAshore(face) { if (voyageCamera.external) voyageCamera.select('seated'); fishing?.equip(false); dragging = false; yawRel = Math.atan2(Math.sin(voyage.heading * DEG - face), Math.cos(voyage.heading * DEG - face)); pitch = .02; },
+    onAboard() { yawRel = 0; pitch = -.12; } });
+  modeHud.append(ashore.panel);
   sky.buildStars(skyData);
   minimap = createMinimap($('minimap'), land);
   $('mapIn').addEventListener('click', () => minimap.zoom(-1));
@@ -1164,7 +1231,7 @@ async function boot() {
     try {
       const r = canoe.applyRowingBoat(g.scene);
       marineBoat=g.scene;
-      boatProps=createBoatProps(canoe,{base:BASE,gps,anbernic,layout:voyage.equipmentLayout||{},launchLayout:()=>voyage.launchLayout||null,onMove:(name,pose,vessel)=>{if(vessel==='launch')(voyage.launchLayout??={})[name]=pose;else (voyage.equipmentLayout??={})[name]=pose;},onInspect:inspectEquipment,onAsset:(id,root)=>inspection.register(id,root),register:root=>marineLighting.register(root)});
+      boatProps=createBoatProps(canoe,{base:BASE,whenSettled:settingOut,gps,anbernic,layout:voyage.equipmentLayout||{},launchLayout:()=>voyage.launchLayout||null,onMove:(name,pose,vessel)=>{if(vessel==='launch')(voyage.launchLayout??={})[name]=pose;else (voyage.equipmentLayout??={})[name]=pose;},onInspect:inspectEquipment,onAsset:(id,root)=>inspection.register(id,root),register:root=>marineLighting.register(root)});
       for(const id of voyage.stowedEquipment||[])boatProps.setStowed(id,true);
       marineLighting.register(marineBoat);
       if(marineAssets)marineReview.materials=applyMarineDetails(marineBoat,marineAssets);
@@ -1196,22 +1263,24 @@ async function boot() {
   }
   if (DEBUG && params.get('heading')) voyage.heading = Number(params.get('heading')) || 0;
   if (voyage.t > now()) voyage.t = now();
-
   log.attach(voyage);
+  if (!fresh) await showReturn();
+
   if (!voyage.landfall) {
-    const r = catchUp(voyage, now(), land, (conditions) => log.tick(conditions.w),simCache);
+    const r = awayResult ?? catchUp(voyage, now(), land, (conditions) => log.tick(conditions.w),simCache);
+    if (r.held) noteHolding();
     bootAway = r.away;
     bootAwayDistance = r.distance;
     if (!fresh && r.away > 120000) {
       const note = $('awayNote');
       note.hidden = false;
-      note.textContent = `You were away for ${humanDuration(r.away)} and travelled ${(r.distance / 1000).toFixed(1)} km. ${voyage.sail ? 'The sail was up and the steering oar lashed, so the boat kept sailing on its heading.' : 'The sail was down, so the boat drifted with the wind and the current.'}${r.landed ? ' While you were gone, it came ashore.' : ''}`;
+      note.textContent = `You were away for ${humanDuration(r.away)} and travelled ${(r.distance / 1000).toFixed(1)} km. ${voyage.sail ? 'The sail was up and the steering oar lashed, so the boat kept sailing on its heading.' : 'The sail was down, so the boat drifted with the wind and the current.'}${r.held ? ` It raised ${voyage.holding.name === 'an unnamed shore' ? 'land' : voyage.holding.name} and is waiting offshore for you.` : ''}`;
     }
   }
   if(liveEnabled())liveWeather.refresh(voyage.lat,voyage.lng);
   saveVoyage(voyage);
   if (!fresh) {
-    $('introLede').textContent = 'The ocean kept moving. Your boat is waiting.';
+    $('introLede').textContent = voyage.landfall ? `Your boat is on the beach at ${voyage.landfall.name === 'an unnamed shore' ? 'an unnamed shore' : voyage.landfall.name}.` : voyage.holding ? `${voyage.holding.name === 'an unnamed shore' ? 'Land' : voyage.holding.name} is in sight. The boat waited for you.` : 'The ocean kept moving. Your boat is waiting.';
     $('begin').textContent = 'Continue the voyage';
   }
   log.attach(voyage);
@@ -1219,6 +1288,8 @@ async function boot() {
   syncNav();
   $('loadNote').hidden = true;
   $('begin').disabled = false;
+  backup.ready();
+  setTimeout(setOut,20000);
   if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)$('arrivalHint').hidden=true;
 
   if(PREVIEW){
@@ -1292,7 +1363,7 @@ async function boot() {
   if (DEBUG) {
     window.__pd = {
       get voyage() { return voyage; },
-      get canoe() { return canoe; },
+      get canoe() { return canoe; }, get shore() { return shore; }, get ashore() { return ashore; }, get resolution() { return resolution.ratio; }, showLandfall, get land() { return land; },
       get ocean() { return ocean; },
       get marine(){return marineReview;},
       get conditions(){return {mode:conditionsMode,status:liveWeather.status(voyage.lat,voyage.lng,now()),sample:liveWeather.sample(voyage.lat,voyage.lng,now()),skyTime:skyTime(now(),voyage.lng,{mode:conditionsMode,hour:environment?.hour})};},

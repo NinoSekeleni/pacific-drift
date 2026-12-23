@@ -52,7 +52,7 @@ export const LAUNCH_SUPPORTS={
  backpack:[[.45,1.6,0],[.3,2.6,0],[-.2,2.9,0]],
  puzzles:[[-.84,.32,.2],[-.9,1.2,.1],[.35,2.2,.3]]
 };
-export function createBoatProps(canoe,{base='./',onInspect=()=>{},onAsset=()=>{},register=()=>{},gps=null,anbernic=null,layout={},launchLayout=()=>null,onMove=()=>{}}={}){
+export function createBoatProps(canoe,{base='./',whenSettled=Promise.resolve(),onInspect=()=>{},onAsset=()=>{},register=()=>{},gps=null,anbernic=null,layout={},launchLayout=()=>null,onMove=()=>{}}={}){
  const loader=new GLTFLoader(),ray=new THREE.Raycaster();ray.layers.enableAll();
  const group=new THREE.Group();group.name='Onboard equipment';canoe.group.add(group);
  const grounding=createBoatGrounding(canoe.group),heldMeshes=new Map();
@@ -89,6 +89,8 @@ export function createBoatProps(canoe,{base='./',onInspect=()=>{},onAsset=()=>{}
  const order=['gps','radio','walkman','binoculars','backpack','anbernic'];
  if(layout.lantern)move('lantern',layout.lantern.x,layout.lantern.z,layout.lantern.yaw,false);
  const loading=mapLimit(order.map(name=>[name,PROP_LAYOUT[name]]),2,async([name,spec])=>{
+  // The bench instruments come first; heavier gear waits until the player sets out.
+  if(!['gps','radio','walkman'].includes(name))await whenSettled;
   try{const gltf=await loadPackedModel(loader,base+'models/'+spec.file);fit(name,gltf.scene);}
   catch(error){state.failed.push(name);console.warn('Supplied '+name+' unavailable',error);}
  }).then(()=>{for(const [name,spec]of Object.entries(BUILT_PROPS)){try{fit(name,spec.build());}catch(error){state.failed.push(name);console.warn(name+' unavailable',error);}}});

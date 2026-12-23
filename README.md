@@ -31,6 +31,18 @@ Controls depend on what you are doing, and each key has one meaning in each mode
 
 Utility panels (boat tools, view, weather, map, controls) open one at a time in a drawer under the top-right bar; on phones and short windows the same panels open in a bottom sheet (a side sheet in landscape) over a scrim. The ship's log, catch journal and catch card are modal dialogs that return focus to whatever opened them. On touch screens the bottom controls change with the mode: steering and Row in the rowboat, a direction pad and Use on the launch's deck, throttle and Neutral at the helm, and the cast/reel button while fishing.
 
+- **On a beach:** E step ashore; WASD walk (Shift for a brisk pace); E uses what is beside you (the boat, the fire ring, a shell); B puts to sea again from aboard.
+
+## Landfall, long absences and backups
+
+Reaching land no longer ends the voyage. Within 2.6 km of a coast `shore.js` builds a 520 m patch of detailed ground around the nearest real coastline: reef and lagoon in the tropics or a shelving bottom elsewhere, beach, dunes, plants, driftwood and a fire ring. `shore-shape.js` holds the height and surf functions, used alike by the mesh, the sea shader, the hull and the walker. The keel touches where the drawn seabed is shallower than the boat's draft, always just seaward of the Natural Earth outline. `ashore.js` runs the arrival: step ashore, walk, chart, relaunch. Landings are kept in `voyage.landings` and marked on the chart. A voyage saved at landfall by an earlier version reopens on the beach.
+
+An unattended boat heaves to within 1.8 km of a coast (`voyage.holding`) so the player always makes the landing. Offline replay consults coastlines only when one could be in reach, and runs in short slices at startup while the missed track is drawn.
+
+Saves keep a second copy, refreshed every six voyage hours, used if the main save is damaged. **Back up or restore a voyage** (home screen, or Boat panel) writes a complete file, or a link that carries the voyage in its address. Neither is uploaded.
+
+Drawing resolution adapts to the device. The voyage tools fade after seven quiet seconds and return with a pointer near the top, a tap, Tab, or a panel key.
+
 ## Equipment and close-up inspection
 
 The backpack now faces the opposite way. Owner-supplied binoculars and Sony Walkman sit at physical scale beside the radio and lantern. Hovering highlights the exact item. Click to inspect; drag an item aboard to move it within the hull. Valid placements are saved with the voyage, and the GPS holder follows its tablet. Use **Inspect / I** or **F** on an item hint as alternatives. In inspection, drag to turn and scroll/pinch to zoom; secondary actions stay under Options. **Put down / Escape** returns to the same voyage. The studio inspection light is independent of current weather; clones leave the boat's materials and placement intact.
